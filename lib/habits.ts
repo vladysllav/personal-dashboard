@@ -483,20 +483,51 @@ export function deriveHabitStats(habit: Habit, todayKey: string): HabitStats {
 /* ---------- Cross-habit aggregates ---------- */
 
 /**
+ * Is `day` the last day a quota can be left alone without slipping?
+ *
+ * A quota spaces out evenly: 3× a week is a session every two days, so the
+ * first one falls due on the 2nd day of the week, and each next one two days
+ * after the last. Until then the day is not owed — Monday's gym can still be
+ * done on Tuesday — and skipping it costs nothing. The window running out of
+ * room makes a day owed whatever the spacing says.
+ */
+function quotaDeadline(habit: Habit, day: string): boolean {
+  const f = normalizeFrequency(habit.frequency);
+  const weekly = f.unit === "week";
+  const windowStart = weekly ? startOfWeek(day) : `${monthKey(day)}-01`;
+  const windowDays = weekly ? 7 : Number(endOfMonth(day).slice(8, 10));
+  const dayIndex = daysBetween(windowStart, day); // 0-based
+  const before = habit.marks.filter((m) => m >= windowStart && m < day).sort();
+
+  const left = f.count - before.length;
+  if (left <= 0) return false;
+  if (left >= windowDays - dayIndex) return true;
+
+  const gap = Math.max(1, Math.floor(windowDays / f.count));
+  // Counted from the last mark in the window, or from the day before the
+  // window (or the habit) began, so the window's first day is day one.
+  const from = before.at(-1) ?? addDays(habit.startDate > windowStart ? habit.startDate : windowStart, -1);
+  return daysBetween(from, day) >= gap;
+}
+
+/**
  * What one day asked of one habit, read as it stood *on* that day.
  *
  * Later marks are hidden first, so last Tuesday is judged on what had happened
- * by last Tuesday — a gym session on Friday cannot retroactively make Tuesday
- * "already done for the week". A habit counts when it was due (or late) that
- * day, or when it was marked anyway: a session you did on an optional day is
- * still a session, and leaving it out would let a day read above 100%.
+ * by last Tuesday. A habit counts when the day was its deadline, or when it
+ * was marked anyway: a session done ahead of time is still a session, and
+ * leaving it out would let a day read above 100%. A quota that could still be
+ * done tomorrow without slipping is not counted at all.
  */
 export function dueOn(habit: Habit, day: string): { counts: boolean; done: boolean } {
   if (day < habit.startDate) return { counts: false, done: false };
-  const asOf = { ...habit, marks: habit.marks.filter((m) => m <= day) };
-  const status = habitDay(asOf, day).status;
-  const done = status === "done";
-  return { counts: done || status === "due" || status === "overdue", done };
+  if (habit.marks.includes(day)) return { counts: true, done: true };
+  const f = normalizeFrequency(habit.frequency);
+  if (f.unit === "day") return { counts: true, done: false };
+  if (f.weekdays.length > 0) {
+    return { counts: f.weekdays.includes(isoWeekday(day)), done: false };
+  }
+  return { counts: quotaDeadline(habit, day), done: false };
 }
 
 export type DayStat = {
@@ -536,9 +567,9 @@ export function dayStats(habits: Habit[], fromKey: string, toKey: string): DaySt
 export type WeekStat = {
   /** Monday of the week. */
   weekStart: string;
-  /** Marks landed across every running habit. */
+  /** Owed habits marked across the week's lived days. */
   done: number;
-  /** Sum of the weekly targets of the habits running that week. */
+  /** Habits owed across the week's lived days — the daily rule, summed. */
   target: number;
   /** `done / target`, 0–1. */
   pct: number;
@@ -549,10 +580,8 @@ export type WeekStat = {
 };
 
 /**
- * Quota completion week by week, every week from `fromKey`'s to `toKey`'s.
- *
- * Unlike the daily view this scores cadence exactly: four gym sessions out of
- * four is 100%, whichever days they landed on.
+ * Week by week, the same reading as the days: of what each day owed, how much
+ * landed. A week in progress is scored on the days lived so far.
  */
 export function weekStatsBetween(
   habits: Habit[],
@@ -560,25 +589,17 @@ export function weekStatsBetween(
   toKey: string,
   todayKey: string,
 ): WeekStat[] {
-  const plans = habits.map((habit) => ({
-    plan: habitPlan(habit),
-    marks: new Set(habit.marks),
-  }));
   const thisWeek = startOfWeek(todayKey);
   const out: WeekStat[] = [];
 
   for (let weekStart = startOfWeek(fromKey); weekStart <= toKey; weekStart = addDays(weekStart, 7)) {
+    const weekEnd = addDays(weekStart, 6);
+    const days = weekStart > todayKey ? [] : dayStats(habits, weekStart, weekEnd < todayKey ? weekEnd : todayKey);
     let done = 0;
     let target = 0;
-    for (const { plan, marks } of plans) {
-      // Only the days of this week the commitment actually covers count, so a
-      // habit starting on Thursday is not judged on Monday to Wednesday.
-      for (let d = 0; d < 7; d += 1) {
-        const day = addDays(weekStart, d);
-        if (!inPlan(plan, day)) continue;
-        target += owedOn(plan, day);
-        if (marks.has(day)) done += 1;
-      }
+    for (const d of days) {
+      done += d.done;
+      target += d.due;
     }
     out.push({
       weekStart,

@@ -166,7 +166,7 @@ function DayAxes({ habits, month, today }: { habits: Habit[]; month: string; tod
 function weekDetail(w: WeekStat): string {
   return w.target <= 0
     ? `Week of ${formatShortDate(w.weekStart)} — nothing running`
-    : `Week of ${formatShortDate(w.weekStart)} — ${w.done} of ${round1(w.target)} planned · ${Math.round(w.pct * 100)}%${w.current ? " (in progress)" : ""}`;
+    : `Week of ${formatShortDate(w.weekStart)} — ${w.done} of ${w.target} due · ${Math.round(w.pct * 100)}%${w.current ? " (in progress)" : ""}`;
 }
 
 function WeekBars({ habits, lastDay, today }: { habits: Habit[]; lastDay: string; today: string }) {
