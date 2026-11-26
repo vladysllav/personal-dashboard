@@ -1,4 +1,4 @@
-import { addDays, endOfMonth, monthKey, startOfWeek } from "./dates";
+import { addDays, addMonths, endOfMonth, monthKey, startOfWeek } from "./dates";
 import type { Macros, Nutrition, WeightEntry } from "./types";
 
 /**
@@ -33,16 +33,6 @@ export function macroCalories(m: Pick<Macros, "protein" | "fat" | "carbs">): num
     m.fat * KCAL_PER_GRAM.fat +
     m.carbs * KCAL_PER_GRAM.carbs
   );
-}
-
-export type CalorieDay = { date: string; calories: number };
-
-/** One bar per day, oldest first, ending on `toKey`. Unlogged days read 0. */
-export function calorieDays(nutrition: Nutrition, toKey: string, days: number): CalorieDay[] {
-  return Array.from({ length: days }, (_, i) => {
-    const date = addDays(toKey, -(days - 1 - i));
-    return { date, calories: dayTotals(nutrition, date).calories };
-  });
 }
 
 export type WeightPeriod = "day" | "week" | "month";
@@ -101,4 +91,61 @@ export function weightDays(weights: WeightEntry[], anyDay: string, todayKey: str
   const to = endOfMonth(from);
   const inMonth = weights.filter((w) => w.date >= from && w.date <= to);
   return weightSeries(inMonth, "day", todayKey, 31);
+}
+
+export type CaloriePeriod = "day" | "week" | "month";
+
+export type CalorieAverage = {
+  /** The Monday of the week, or the 1st of the month. */
+  start: string;
+  /** Mean calories over the days in the period that have a log; null if none. */
+  average: number | null;
+  /** How many days in the period have a log. */
+  logged: number;
+  current: boolean;
+};
+
+/**
+ * The average day of each week or month, oldest first, from the first logged
+ * period (at most `limit` back) to the one containing today.
+ *
+ * Only logged days count: a day you did not write down is not a day you ate
+ * nothing, so it does not pull the average toward zero.
+ */
+export function calorieAverages(
+  nutrition: Nutrition,
+  period: "week" | "month",
+  todayKey: string,
+  limit = 12,
+): CalorieAverage[] {
+  const keyOf = (date: string) => (period === "week" ? startOfWeek(date) : `${monthKey(date)}-01`);
+  const step = (key: string, n: number) => (period === "week" ? addDays(key, 7 * n) : addMonths(key, n));
+
+  const sums = new Map<string, { total: number; logged: number }>();
+  for (const d of nutrition.days) {
+    if (d.date > todayKey || !(d.calories > 0)) continue;
+    const k = keyOf(d.date);
+    const s = sums.get(k) ?? { total: 0, logged: 0 };
+    s.total += d.calories;
+    s.logged += 1;
+    sums.set(k, s);
+  }
+  if (sums.size === 0) return [];
+
+  const now = keyOf(todayKey);
+  const firstLogged = [...sums.keys()].sort()[0]!;
+  let from = step(now, -(limit - 1));
+  if (firstLogged > from) from = firstLogged;
+
+  const out: CalorieAverage[] = [];
+  for (let k = from; k <= now; k = step(k, 1)) {
+    const s = sums.get(k);
+    out.push({
+      start: k,
+      average: s ? s.total / s.logged : null,
+      logged: s?.logged ?? 0,
+      current: k === now,
+    });
+  }
+  return out;
 }

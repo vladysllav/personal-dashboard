@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   WEEKDAY_SHORT,
   addDays,
@@ -11,18 +11,20 @@ import {
   formatMonthYear,
   formatShortDate,
   fromDateKey,
+  monthKey,
   startOfWeek,
   weekdayIndex,
 } from "@/lib/dates";
 import { formatNumber } from "@/lib/format";
 import {
-  calorieDays,
+  calorieAverages,
   dayTotals,
   hasLog,
   latestWeight,
   macroCalories,
   weightDays,
   weightSeries,
+  type CaloriePeriod,
   type WeightPeriod,
 } from "@/lib/nutrition";
 import { useStore } from "@/lib/store";
@@ -32,6 +34,7 @@ import { PageHeader } from "./AppShell";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { Ring } from "./Ring";
+import { ScrubChart, monthTicks, periodTicks } from "./ScrubChart";
 import { Button, Card, CardHead, Empty, Field, IconButton, Input, Seg } from "./ui";
 
 /**
@@ -359,6 +362,50 @@ const MONTH_SHORT = new Intl.DateTimeFormat("en-GB", { month: "short" });
 const KG = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
 const kg = (n: number) => KG.format(n);
 
+const kcal = (n: number) => `${formatNumber(Math.round(n))} kcal`;
+
+/** The label a week or month carries along the bottom of a chart. */
+function periodTick(start: string, period: "week" | "month") {
+  return period === "week" ? formatShortDate(start) : MONTH_SHORT.format(fromDateKey(start));
+}
+
+function periodName(start: string, period: "week" | "month") {
+  return period === "week" ? `Week of ${formatShortDate(start)}` : formatMonthYear(start);
+}
+
+/** Back and forward a calendar month, from the first log up to this month. */
+function MonthNav({
+  month,
+  today,
+  first,
+  onChange,
+}: {
+  month: string;
+  today: string;
+  first: string | undefined;
+  onChange: (month: string) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-4 pt-3 sm:px-5">
+      <IconButton
+        name="chevronLeft"
+        label="Previous month"
+        disabled={!first || month.slice(0, 7) <= first.slice(0, 7)}
+        onClick={() => onChange(addMonths(month, -1))}
+        className="disabled:opacity-30"
+      />
+      <span className="text-[12.5px] font-medium text-ink-2">{formatMonthYear(month)}</span>
+      <IconButton
+        name="chevronRight"
+        label="Next month"
+        disabled={month.slice(0, 7) >= today.slice(0, 7)}
+        onClick={() => onChange(addMonths(month, 1))}
+        className="disabled:opacity-30"
+      />
+    </div>
+  );
+}
+
 function WeightCard({ nutrition, today }: { nutrition: Nutrition; today: string }) {
   const [period, setPeriod] = useState<WeightPeriod>("week");
   // The month the daily view shows; this one until the arrows move it.
@@ -377,6 +424,7 @@ function WeightCard({ nutrition, today }: { nutrition: Nutrition; today: string 
   const change = end && first ? end.value - first.value : 0;
   const firstLog = nutrition.weights.map((w) => w.date).sort()[0];
   const unitWord = period === "day" ? "days" : period === "week" ? "weeks" : "months";
+  const monthDays = dayOfMonth(endOfMonth(month));
 
   return (
     <Card aria-labelledby="weight-heading">
@@ -406,23 +454,7 @@ function WeightCard({ nutrition, today }: { nutrition: Nutrition; today: string 
         }
       />
       {period === "day" && (
-        <div className="flex items-center justify-between gap-2 px-4 pt-3 sm:px-5">
-          <IconButton
-            name="chevronLeft"
-            label="Previous month"
-            disabled={!firstLog || month.slice(0, 7) <= firstLog.slice(0, 7)}
-            onClick={() => setMonth(addMonths(month, -1))}
-            className="disabled:opacity-30"
-          />
-          <span className="text-[12.5px] font-medium text-ink-2">{formatMonthYear(month)}</span>
-          <IconButton
-            name="chevronRight"
-            label="Next month"
-            disabled={month.slice(0, 7) >= today.slice(0, 7)}
-            onClick={() => setMonth(addMonths(month, 1))}
-            className="disabled:opacity-30"
-          />
-        </div>
+        <MonthNav month={month} today={today} first={firstLog} onChange={setMonth} />
       )}
       {points.length === 0 ? (
         <Empty>
@@ -430,22 +462,44 @@ function WeightCard({ nutrition, today }: { nutrition: Nutrition; today: string 
             ? "No weigh-ins this month."
             : "No weigh-ins yet. Log your weight and the last one of each week lands here."}
         </Empty>
-      ) : (
-        <LineChart
-          // Days sit on the calendar, so a skipped day leaves room in the line;
-          // weeks and months are evenly spaced readings.
-          span={period === "day" ? dayOfMonth(endOfMonth(month)) : undefined}
+      ) : period === "day" ? (
+        // Days sit on the calendar: every day of the month has its slot, so a
+        // skipped day leaves room in the line.
+        <ScrubChart
+          kind="line"
+          label={`Weight by day, ${formatMonthYear(month)}`}
+          slots={monthDays}
+          ticks={(w) => monthTicks(monthDays, w, today, month)}
+          formatAxis={kg}
           points={points.map((p) => ({
             key: p.start,
+            slot: dayOfMonth(p.start) - 1,
             value: p.value,
-            at: period === "day" ? dayOfMonth(p.start) - 1 : undefined,
-            tick:
-              period === "day"
-                ? String(dayOfMonth(p.start))
-                : period === "week"
-                  ? formatShortDate(p.start)
-                  : MONTH_SHORT.format(fromDateKey(p.start)),
-            current: period === "day" ? p.start === today : p.current,
+            title: `${kg(p.value)} kg`,
+            detail: formatLongDate(p.start),
+            current: p.start === today,
+          }))}
+        />
+      ) : (
+        <ScrubChart
+          kind="line"
+          label={`Weight by ${period}`}
+          slots={points.length}
+          ticks={(w) =>
+            periodTicks(
+              points.map((p) => periodTick(p.start, period)),
+              w,
+              points.findIndex((p) => p.current),
+            )
+          }
+          formatAxis={kg}
+          points={points.map((p, i) => ({
+            key: p.start,
+            slot: i,
+            value: p.value,
+            title: `${kg(p.value)} kg`,
+            detail: `${periodName(p.start, period)} · last weigh-in`,
+            current: p.current,
           }))}
         />
       )}
@@ -453,110 +507,7 @@ function WeightCard({ nutrition, today }: { nutrition: Nutrition; today: string 
   );
 }
 
-function useMeasuredWidth() {
-  const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWidth(entry.contentRect.width);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, width] as const;
-}
-
-/** A small line chart, every point labelled — there are never more than twelve. */
-function LineChart({
-  points,
-  span,
-}: {
-  /** With `span`, each point's `at` places it on that many slots; otherwise points are evenly spaced. */
-  points: Array<{ key: string; value: number; tick: string; current: boolean; at?: number }>;
-  span?: number;
-}) {
-  const [ref, width] = useMeasuredWidth();
-  const height = 200;
-  const pad = { top: 24, right: 18, bottom: 28, left: 18 };
-
-  const values = points.map((p) => p.value);
-  let lo = Math.min(...values);
-  let hi = Math.max(...values);
-  if (hi - lo < 1) {
-    lo -= 0.5;
-    hi += 0.5;
-  }
-  const plotW = Math.max(1, width - pad.left - pad.right);
-  const plotH = height - pad.top - pad.bottom;
-  const x = (i: number) => {
-    const at = points[i]?.at;
-    if (span && at !== undefined) return pad.left + (span <= 1 ? 0.5 : at / (span - 1)) * plotW;
-    return points.length === 1 ? pad.left + plotW / 2 : pad.left + (i / (points.length - 1)) * plotW;
-  };
-  const y = (v: number) => pad.top + (1 - (v - lo) / (hi - lo)) * plotH;
-
-  // Thin the labels on a narrow screen so they never collide.
-  const every = width > 0 ? Math.max(1, Math.ceil(52 / (width / points.length))) : 1;
-  const showTick = (i: number) => (points.length - 1 - i) % every === 0;
-
-  return (
-    <div ref={ref} className="px-4 pb-4 pt-2 sm:px-5" style={{ height: height + 24 }}>
-      {width > 0 && (
-        <svg width={plotW + pad.left + pad.right} height={height} role="img" aria-label="Weight over time">
-          <polyline
-            points={points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ")}
-            fill="none"
-            stroke="var(--color-ink)"
-            strokeWidth={2}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          {points.map((p, i) => (
-            <g key={p.key}>
-              <circle
-                cx={x(i)}
-                cy={y(p.value)}
-                r={p.current ? 5 : 4}
-                fill={p.current ? "var(--color-accent-500)" : "var(--color-ink)"}
-                stroke="var(--color-surface)"
-                strokeWidth={2}
-              />
-              {showTick(i) && (
-                <>
-                  <text
-                    x={x(i)}
-                    y={y(p.value) - 10}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fill="var(--color-ink-2)"
-                    className="tnum"
-                  >
-                    {kg(p.value)}
-                  </text>
-                  <text
-                    x={x(i)}
-                    y={height - 6}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fill="var(--color-ink-3)"
-                  >
-                    {p.tick}
-                  </text>
-                </>
-              )}
-            </g>
-          ))}
-        </svg>
-      )}
-    </div>
-  );
-}
-
-/* ---------- Calories by day ---------- */
-
-const CHART_DAYS = 14;
+/* ---------- Calories ---------- */
 
 function CaloriesChart({
   nutrition,
@@ -569,73 +520,116 @@ function CaloriesChart({
   selected: string;
   onSelect: (day: string) => void;
 }) {
-  const days = calorieDays(nutrition, today, CHART_DAYS);
+  const [period, setPeriod] = useState<CaloriePeriod>("day");
+  const [month, setMonth] = useState(() => `${selected.slice(0, 7)}-01`);
   const plan = nutrition.plan?.calories ?? null;
-  const max = Math.max(plan ?? 0, ...days.map((d) => d.calories), 1) * 1.1;
-  const height = 160;
+  const firstLog = nutrition.days
+    .filter((d) => d.calories > 0)
+    .map((d) => d.date)
+    .sort()[0];
+  const monthDays = dayOfMonth(endOfMonth(month));
+
+  const days = useMemo(
+    () =>
+      nutrition.days
+        .filter((d) => d.calories > 0 && d.date <= today && monthKey(d.date) === monthKey(month))
+        .sort((a, b) => (a.date < b.date ? -1 : 1)),
+    [nutrition.days, month, today],
+  );
+  const averages = useMemo(
+    () => (period === "day" ? [] : calorieAverages(nutrition, period, today)),
+    [nutrition, period, today],
+  );
+
+  const monthAvg = days.length ? days.reduce((s, d) => s + d.calories, 0) / days.length : null;
+  const now = averages.at(-1);
+  const hint =
+    period === "day"
+      ? monthAvg !== null
+        ? `avg ${kcal(monthAvg)} · ${days.length} ${days.length === 1 ? "day" : "days"} logged`
+        : undefined
+      : now?.average != null
+        ? `${period === "week" ? "This week" : "This month"} avg ${kcal(now.average)}`
+        : undefined;
+  const reference = plan !== null ? { value: plan, label: `plan ${formatNumber(plan)}` } : undefined;
+  const shown = averages.filter((a) => a.average !== null);
 
   return (
     <Card aria-labelledby="calories-heading">
       <CardHead
         id="calories-heading"
-        title="Calories by day"
-
+        title={period === "day" ? "Calories by day" : "Average calories a day"}
+        hint={hint}
+        right={
+          <Seg
+            label="Calories period"
+            value={period}
+            onChange={setPeriod}
+            options={[
+              { value: "day", label: "Days" },
+              { value: "week", label: "Weeks" },
+              { value: "month", label: "Months" },
+            ]}
+          />
+        }
       />
-      <div className="p-4 sm:p-5">
-        <div className="relative" style={{ height }}>
-          {plan !== null && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 z-10 border-t border-dashed border-ink-2"
-              style={{ bottom: (plan / max) * height }}
-            >
-              {/* The plan's figure on the line itself, on a chip so the bars
-                  behind it never swallow it. */}
-              <span className="absolute right-0 top-0 -translate-y-1/2 rounded-[var(--radius-badge)] bg-ink px-1.5 py-0.5 text-[11.5px] font-medium text-surface tnum">
-                {formatNumber(plan)}
-              </span>
-            </div>
+      {period === "day" && (
+        <MonthNav month={month} today={today} first={firstLog} onChange={setMonth} />
+      )}
+      {period === "day" ? (
+        days.length === 0 ? (
+          <Empty>No food logged this month.</Empty>
+        ) : (
+          <ScrubChart
+            kind="bar"
+            label={`Calories by day, ${formatMonthYear(month)}`}
+            slots={monthDays}
+            ticks={(w) => monthTicks(monthDays, w, selected, month)}
+            formatAxis={(v) => formatNumber(v)}
+            reference={reference}
+            onPick={onSelect}
+            points={days.map((d) => ({
+              key: d.date,
+              slot: dayOfMonth(d.date) - 1,
+              value: d.calories,
+              title: kcal(d.calories),
+              detail: formatLongDate(d.date),
+              current: d.date === selected,
+            }))}
+          />
+        )
+      ) : shown.length === 0 ? (
+        <Empty>No food logged yet.</Empty>
+      ) : (
+        <ScrubChart
+          kind="bar"
+          label={`Average calories a day, by ${period}`}
+          slots={averages.length}
+          ticks={(w) =>
+            periodTicks(
+              averages.map((a) => periodTick(a.start, period)),
+              w,
+              averages.length - 1,
+            )
+          }
+          formatAxis={(v) => formatNumber(v)}
+          reference={reference}
+          points={averages.flatMap((a, i) =>
+            a.average === null
+              ? []
+              : [
+                  {
+                    key: a.start,
+                    slot: i,
+                    value: a.average,
+                    title: `avg ${kcal(a.average)}`,
+                    detail: `${periodName(a.start, period)} · ${a.logged} ${a.logged === 1 ? "day" : "days"}`,
+                    current: a.current,
+                  },
+                ],
           )}
-          <div className="flex h-full items-end gap-1 sm:gap-1.5">
-            {days.map((d) => {
-              const isSelected = d.date === selected;
-              return (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => onSelect(d.date)}
-                  title={`${formatLongDate(d.date)} — ${formatNumber(Math.round(d.calories))} kcal`}
-                  aria-label={`${formatLongDate(d.date)} — ${formatNumber(Math.round(d.calories))} calories`}
-                  aria-pressed={isSelected}
-                  className="flex h-full min-w-0 flex-1 flex-col justify-end"
-                >
-                  <span
-                    className="block w-full rounded-t-[4px]"
-                    style={{
-                      height: `${(d.calories / max) * 100}%`,
-                      minHeight: d.calories > 0 ? 3 : 0,
-                      backgroundColor: "var(--color-accent-500)",
-                    }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="mt-1.5 flex gap-1 sm:gap-1.5">
-          {days.map((d) => (
-            <span
-              key={d.date}
-              className={
-                "min-w-0 flex-1 text-center text-[11.5px] tnum " +
-                (d.date === selected ? "font-semibold text-ink" : "text-ink-3")
-              }
-            >
-              {dayOfMonth(d.date)}
-            </span>
-          ))}
-        </div>
-      </div>
+        />
+      )}
     </Card>
   );
 }
