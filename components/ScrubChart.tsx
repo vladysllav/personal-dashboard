@@ -125,16 +125,8 @@ export function ScrubChart({
 
   const hot = active === null ? null : sorted[active] ?? null;
 
-  // Consecutive slots join; a skipped day breaks the line rather than bridging
-  // it as if the reading were known.
-  const runs: ScrubPoint[][] = [];
-  if (kind === "line") {
-    for (const p of sorted) {
-      const run = runs.at(-1);
-      if (run && p.slot - run.at(-1)!.slot <= gapAllowance(slots)) run.push(p);
-      else runs.push([p]);
-    }
-  }
+  // One line through every reading in order; a skipped day is bridged.
+  const runs: ScrubPoint[][] = kind === "line" && sorted.length ? [sorted] : [];
 
   // The readout sits beside the crosshair, on whichever side has room.
   const tipW = 148;
@@ -323,11 +315,6 @@ export function ScrubChart({
       </ul>
     </div>
   );
-}
-
-/** Days on a calendar break the line at a skipped day; periods never do. */
-function gapAllowance(slots: number) {
-  return slots > 14 ? 1 : Infinity;
 }
 
 /** A round step — 1, 2 or 5 times a power of ten — at or above `raw`. */
